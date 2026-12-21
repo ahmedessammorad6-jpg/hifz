@@ -80,3 +80,12 @@ audio{height:34px;max-width:100%}
 .blank .h{font-style:normal}
 .blank:not(.show) .h{color:var(--sky)}
 .blank.show .h{color:inherit}
+
+/* كل شطر في سطر واحد */
+.v{grid-template-columns:minmax(0,1fr) auto minmax(0,1fr)}
+.sh,.aj{white-space:nowrap}
+@media (max-width:680px){
+  .v{grid-template-columns:minmax(0,1fr);gap:0;font-size:1.35rem;line-height:1.9}
+  .sh{text-align:start}.aj{text-align:end}
+  .dots{text-align:center;line-height:.8;font-size:.7em}
+}
