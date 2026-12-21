@@ -52,12 +52,13 @@ function prog(items, unit) {
 const snap = () => ({ name: view.name, id: view.id, type: view.type, dir: view.dir });
 const push = () => history.pushState({ v: snap() }, '');
 let skipPop = false;
-function go(name, id) { view = { name, id, mode: 'read', rev: {} }; push(); render(); scrollTo(0, 0); }
+function go(name, id) { stopSay(); if (rec) rec.mr.stop(); view = { name, id, mode: 'read', rev: {} }; push(); render(); scrollTo(0, 0); }
 function goBack() { if (history.state && history.state.v && history.state.v.name !== 'home') history.back(); else go('home'); }
 addEventListener('popstate', e => {
   if (skipPop) { skipPop = false; return; }
   const m = $('#modal');
   if (m.classList.contains('show')) { m.classList.remove('show'); return; }
+  stopSay();
   const s = (e.state && e.state.v) || { name: 'home' };
   view = { mode: 'read', rev: {}, ...s };
   if (s.name === 'quiz') { try { nextQ(); } catch (err) { view = { name: 'home' }; render(); } } else render();
@@ -115,20 +116,28 @@ function addPoemForm() {
   modal(`<h2 style="margin-top:0">متن جديد</h2>
   <label>العنوان</label><input type="text" id="pt">
   <label>التصنيف / الفن</label><input type="text" id="pc" placeholder="نحو، فقه، شعر جاهلي…">
-  <label>النص كاملاً (الشطران يُفصلان بـ * أو ... أو فراغات متعددة، أو سطر لكل شطر)</label>
+  <label>الصق الأبيات: كل سطر = بيت، والشطران يُفصلان بـ * أو ... أو فراغات. تُحذف الأرقام والأقواس تلقائياً وتُهمل الأسطر الفارغة.</label>
   <textarea id="px" style="min-height:180px" placeholder="قفا نبكِ من ذكرى حبيب ومنزل * بسقط اللوى بين الدخول فحومل"></textarea>
   <div class="row"><button class="sky" onclick="savePoem()">حفظ</button><button class="ghost" onclick="closeModal()">إلغاء</button></div>`);
 }
+const DIG = /[0-9\u0660-\u0669\u06F0-\u06F9]+/g;
+const cleanPart = s => s.replace(DIG, '').replace(/[()\[\]{}﴿﴾<>«»"]/g, '')
+  .replace(/^[\s.\-–—:،؛,]+|[\s.\-–—:،؛,]+$/g, '').replace(/\s+/g, ' ').trim();
 function parsePoem(t) {
-  const lines = t.split('\n').map(l => l.trim()).filter(Boolean), out = [], pend = [];
-  const sep = /\s*(?:\*+|\.{2,}|…|•+|\||\t|\s{3,})\s*/;
-  for (const l of lines) {
-    const p = l.split(sep).filter(Boolean);
-    if (p.length >= 2) out.push({ a: p[0], b: p[1] });
-    else { pend.push(l); if (pend.length === 2) { out.push({ a: pend[0], b: pend[1] }); pend.length = 0; } }
+  const sep = /\s*(?:\*+|٭+|\.{2,}|…+|•+|\||\t|\s{3,})\s*/, out = [];
+  for (const raw of t.split(/\r?\n/)) {
+    if (!raw.trim()) continue;                       // السطر الفارغ يُهمل
+    const p = raw.trim().split(sep).map(cleanPart).filter(Boolean);
+    if (!p.length) continue;
+    let a, b = '';
+    if (p.length >= 2) { a = p[0]; b = p.slice(1).join(' '); }
+    else {                                           // بلا فاصل: يُقسم السطر عند منتصف كلماته
+      const w = p[0].split(' ');
+      if (w.length >= 2) { const k = Math.ceil(w.length / 2); a = w.slice(0, k).join(' '); b = w.slice(k).join(' '); } else a = p[0];
+    }
+    out.push({ id: uid(), a, b, note: '', lv: null });
   }
-  if (pend.length) out.push({ a: pend[0], b: '' });
-  return out.map(v => ({ id: uid(), ...v, note: '', lv: null }));
+  return out;
 }
 function savePoem() {
   const title = $('#pt').value.trim(), verses = parsePoem($('#px').value);
@@ -143,13 +152,16 @@ function PoemV() {
   <div class="tabs">${[['read', 'قراءة'], ['cloze', 'إخفاء كلمات'], ['hide', 'إخفاء النص']].map(([k, n]) =>
     `<button class="${m === k ? 'on' : ''}" onclick="view.mode='${k}';view.rev={};render()">${n}</button>`).join('')}
     <button class="sky" onclick="startQuiz('poem','${p.id}')">اختبار الحفظ</button></div>
-  ${m === 'cloze' ? '<button class="ghost" onclick="render()">إعادة توزيع الفراغات</button>' : ''}
+  <div class="row"><button class="ghost" onclick="sayAll()">🔊 استماع للمتن</button><button class="ghost" onclick="stopSay()">⏹</button>
+  <button class="ghost" onclick="addVerses()">+ أبيات</button><button class="ghost" onclick="editPoem()">✎ العنوان</button></div>
+  ${m === 'cloze' ? `<div class="row"><button class="ghost" onclick="render()">إعادة توزيع الفراغات</button><button class="${view.hint ? 'on' : 'ghost'}" onclick="view.hint=!view.hint;render()">تلميح الحرف الأول</button></div>` : ''}
   ${m === 'hide' ? '<p class="mute">اضغط على البيت لإظهار الصدر ثم العجز.</p>' : ''}
   ${p.verses.map(v => verseHtml(v, m)).join('')}
   <button class="ghost danger" onclick="delPoem('${p.id}')">حذف المتن</button>`;
 }
+const first = w => (w.match(/^.[\u064B-\u065F\u0670]*/u) || [''])[0];
 const cloze = s => s.split(/\s+/).map(w => Math.random() < .4
-  ? `<span class="blank" onclick="this.classList.toggle('show')">${esc(w)}</span>` : esc(w)).join(' ');
+  ? `<span class="blank" onclick="this.classList.toggle('show')">${view.hint ? `<i class="h">${esc(first(w))}</i>${esc(w.slice(first(w).length))}` : esc(w)}</span>` : esc(w)).join(' ');
 function verseHtml(v, m) {
   let a = esc(v.a), b = esc(v.b), click = '';
   if (m === 'cloze') { a = cloze(v.a); b = cloze(v.b); }
@@ -158,7 +170,11 @@ function verseHtml(v, m) {
     a = r >= 1 ? a : ph; b = r >= 2 ? b : ph; click = `onclick="revealV('${v.id}')"`;
   }
   return `<div class="verse"><div class="v" ${click}><span class="sh">${a}</span><span class="dots">•••</span><span class="aj">${b}</span></div>
-  <details><summary>${v.note ? '✎ ' : ''}شرح ومعاني الكلمات</summary>
+  <div class="tools"><button class="ghost sm" onclick="sayVerse('${v.id}')" aria-label="استماع">🔊</button>
+  <button class="ghost sm" id="r-${v.id}" onclick="toggleRec('${v.id}')" aria-label="تسجيل تلاوتي">🎙</button>
+  <button class="ghost sm" onclick="editVerse('${v.id}')" aria-label="تعديل البيت">✎</button>
+  <span id="a-${v.id}">${recs[v.id] ? `<audio controls src="${recs[v.id]}"></audio>` : ''}</span></div>
+  <details><summary>${v.note ? '📝 ' : ''}شرح ومعاني الكلمات</summary>
   <textarea placeholder="اكتب شرح الغريب أو الإعراب…" oninput="saveNote('${v.id}',this.value)">${esc(v.note)}</textarea></details></div>`;
 }
 function revealV(id) { view.rev[id] = Math.min(2, (view.rev[id] || 0) + 1); render(); }
@@ -183,10 +199,10 @@ function ListV() {
   <div class="row"><input type="text" id="we" placeholder="الكلمة بالإنجليزية" dir="ltr" style="flex:1 1 140px">
   <input type="text" id="wa" placeholder="المعنى بالعربية" style="flex:1 1 140px"></div>
   <input type="text" id="wx" placeholder="مثال (اختياري)" dir="ltr">
-  <div class="row"><button class="violet" onclick="addWord()">+ إضافة</button></div>
+  <div class="row"><button class="violet" onclick="addWord()">+ إضافة</button><button class="ghost" onclick="bulkWords()">لصق كلمات كثيرة</button></div>
   ${l.words.map(w => `<div class="word"><div><span class="dot ${w.lv || ''}"></span><span class="en">${esc(w.en)}</span> — ${esc(w.ar)}
   ${w.ex ? `<div class="mute" dir="ltr" style="text-align:left;font-size:.85rem">${esc(w.ex)}</div>` : ''}</div>
-  <button class="ghost danger" onclick="delWord('${w.id}')" aria-label="حذف">×</button></div>`).join('') || '<div class="empty">أضف أول كلمة.</div>'}
+  <div style="display:flex;gap:.3rem"><button class="ghost sm" onclick="sayWord('${w.id}')" aria-label="استماع">🔊</button><button class="ghost sm" onclick="editWord('${w.id}')" aria-label="تعديل">✎</button><button class="ghost danger sm" onclick="delWord('${w.id}')" aria-label="حذف">×</button></div></div>`).join('') || '<div class="empty">أضف أول كلمة.</div>'}
   <button class="ghost danger" onclick="delList('${l.id}')">حذف القائمة</button>`;
 }
 function addWord() {
@@ -206,7 +222,7 @@ function startQuiz(type, id, dir = 'en2ar') {
 function nextQ() {
   const q = view, items = q.type === 'poem' ? S.poems.find(p => p.id === q.id).verses.filter(v => v.b) : S.lists.find(l => l.id === q.id).words;
   let it = pickW(items); if (items.length > 1) while (it.id === q.last) it = pickW(items);
-  Object.assign(q, { item: it, last: it.id, side: Math.random() < .5 ? 'a' : 'b', ans: false, res: null }); render();
+  Object.assign(q, { item: it, last: it.id, side: Math.random() < .5 ? 'a' : 'b', ans: false, res: null, hint: false, typed: '' }); render();
 }
 function QuizV() {
   const q = view, it = q.item, isP = q.type === 'poem';
@@ -218,16 +234,16 @@ function QuizV() {
   const label = isP ? (q.side === 'a' ? 'أكمل العجز:' : 'أكمل الصدر:') : (q.dir === 'en2ar' ? 'ما معنى الكلمة؟' : 'ما الكلمة بالإنجليزية؟');
   return `${prog(items, isP ? 'بيتاً' : 'كلمة')}
   <div class="quiz"><div class="mute">${label}</div>
-  <div class="given ${en ? 'en' : ''}">${esc(given)}</div>
+  <div class="given ${en ? 'en' : ''}">${esc(given)} <button class="ghost sm" onclick="sayQ(false)" aria-label="استماع">🔊</button></div>
   ${q.ans ? `
     ${q.res === true ? '<div class="ok">✓ إجابة صحيحة</div>' : q.res === false ? '<div class="no">✗ تحتاج مراجعة</div>' : ''}
-    <div class="answer ${!isP && q.dir === 'ar2en' ? 'en' : ''}">${esc(expected)}</div>
+    <div class="answer ${!isP && q.dir === 'ar2en' ? 'en' : ''}">${esc(expected)} <button class="ghost sm" onclick="sayQ(true)" aria-label="استماع">🔊</button></div>
     ${!isP && it.ex ? `<div class="mute" dir="ltr">${esc(it.ex)}</div>` : ''}
     <div class="mute">كيف كانت؟</div>
     <div class="rate"><button class="h" onclick="rate('hard')">صعب</button><button class="m" onclick="rate('medium')">متوسط</button><button class="e" onclick="rate('easy')">سهل</button></div>`
-  : `<input type="text" id="ans" ${!isP && q.dir === 'ar2en' ? 'dir="ltr"' : ''} placeholder="اكتب إجابتك…" autocomplete="off" onkeydown="if(event.key==='Enter')checkQ(false)">
+  : `${q.hint ? `<div class="hint" dir="auto">${hintOf(expected)}</div>` : ''}<input type="text" id="ans" ${!isP && q.dir === 'ar2en' ? 'dir="ltr"' : ''} placeholder="اكتب إجابتك…" autocomplete="off" value="${esc(q.typed || '')}" onkeydown="if(event.key==='Enter')checkQ(false)">
     <div class="row" style="justify-content:center"><button class="sky" onclick="checkQ(false)">تحقق</button>
-    <button class="ghost" onclick="checkQ(true)">أظهر الإجابة</button></div>`}
+    <button class="ghost" onclick="hintQ()">تلميح</button><button class="ghost" onclick="checkQ(true)">أظهر الإجابة</button></div>`}
   </div>
   ${!isP ? `<div class="row"><button class="ghost" onclick="view.dir=view.dir==='en2ar'?'ar2en':'en2ar';nextQ()">عكس الاتجاه</button></div>` : ''}`;
 }
@@ -242,6 +258,119 @@ function checkQ(skip) {
   q.ans = true; render();
 }
 function rate(lv) { view.item.lv = lv; mark(); save(); nextQ(); }
+
+/* ============ الصوت والتسجيل والتلميح ============ */
+const synth = window.speechSynthesis;
+function speak(text, queue) {
+  if (!synth) return alert('المتصفح لا يدعم النطق.');
+  if (!queue) synth.cancel();
+  const ar = /[\u0600-\u06FF]/.test(text), lang = ar ? 'ar-SA' : 'en-US';
+  const u = new SpeechSynthesisUtterance(ar ? text.replace(/\u0640/g, '') : text);
+  u.lang = lang; u.rate = ar ? .8 : .9;
+  const vo = synth.getVoices().find(x => x.lang.replace('_', '-').toLowerCase().startsWith(lang.slice(0, 2)));
+  if (vo) u.voice = vo;
+  synth.speak(u);
+}
+const stopSay = () => { if (synth) synth.cancel(); };
+function sayVerse(id) { const v = poem().verses.find(x => x.id === id); speak(v.a + '، ' + v.b); }
+function sayAll() { stopSay(); poem().verses.forEach(v => { speak(v.a, true); if (v.b) speak(v.b, true); }); }
+function sayWord(id) { speak(list().words.find(w => w.id === id).en); }
+function qTexts() {
+  const q = view, it = q.item;
+  if (q.type === 'poem') return [it[q.side], it[q.side === 'a' ? 'b' : 'a']];
+  return q.dir === 'en2ar' ? [it.en, it.ar] : [it.ar, it.en];
+}
+const sayQ = ans => speak(qTexts()[ans ? 1 : 0]);
+const hintOf = t => t.split(/\s+/).map(w => esc(first(w)) + '…').join(' ');
+function hintQ() { const i = $('#ans'); view.typed = i ? i.value : ''; view.hint = true; render(); const j = $('#ans'); if (j) j.focus(); }
+
+const recs = {}; let rec = null;
+async function toggleRec(id) {
+  if (rec) { rec.mr.stop(); return; }
+  if (!navigator.mediaDevices || !window.MediaRecorder) return alert('المتصفح لا يدعم التسجيل.');
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const mr = new MediaRecorder(stream), chunks = [];
+    rec = { mr, id };
+    mr.ondataavailable = e => chunks.push(e.data);
+    mr.onstop = () => {
+      stream.getTracks().forEach(x => x.stop()); rec = null;
+      if (recs[id]) URL.revokeObjectURL(recs[id]);
+      recs[id] = URL.createObjectURL(new Blob(chunks, { type: mr.mimeType }));
+      const b = $('#r-' + id), s = $('#a-' + id);
+      if (b) b.textContent = '🎙';
+      if (s) s.innerHTML = `<audio controls src="${recs[id]}"></audio>`;
+    };
+    mr.start(); const b = $('#r-' + id); if (b) b.textContent = '⏹';
+  } catch (e) { alert('تعذر الوصول إلى الميكروفون. اسمح به من إعدادات المتصفح.'); }
+}
+
+/* ============ التعديل والإضافة ============ */
+const okBtns = (fn, label = 'حفظ') => `<div class="row"><button class="sky" onclick="${fn}">${label}</button><button class="ghost" onclick="closeModal()">إلغاء</button></div>`;
+function editPoem() {
+  const p = poem();
+  modal(`<h2 style="margin-top:0">تعديل المتن</h2><label>العنوان</label><input type="text" id="et" value="${esc(p.title)}">
+  <label>التصنيف</label><input type="text" id="ec" value="${esc(p.cat)}">${okBtns('saveEditPoem()')}`);
+}
+function saveEditPoem() {
+  const ti = $('#et').value.trim(); if (!ti) return;
+  const p = poem(); p.title = ti; p.cat = $('#ec').value.trim(); save(); closeModal(); render();
+}
+function addVerses() {
+  modal(`<h2 style="margin-top:0">إضافة أبيات</h2><label>كل سطر = بيت (الشطران يُفصلان بـ * أو ... أو فراغات)</label>
+  <textarea id="ex" style="min-height:160px"></textarea>${okBtns('saveAddVerses()', 'إضافة')}`);
+}
+function saveAddVerses() {
+  const vs = parsePoem($('#ex').value); if (!vs.length) return alert('لا توجد أبيات.');
+  poem().verses.push(...vs); save(); closeModal(); render();
+}
+function editVerse(id) {
+  const v = poem().verses.find(x => x.id === id);
+  modal(`<h2 style="margin-top:0">تعديل البيت</h2><label>الصدر</label><input type="text" id="ea" value="${esc(v.a)}">
+  <label>العجز</label><input type="text" id="eb" value="${esc(v.b)}">
+  <div class="row"><button class="sky" onclick="saveEditVerse('${id}')">حفظ</button><button class="ghost danger" onclick="delVerse('${id}')">حذف البيت</button><button class="ghost" onclick="closeModal()">إلغاء</button></div>`);
+}
+function saveEditVerse(id) {
+  const a = $('#ea').value.trim(); if (!a) return;
+  const v = poem().verses.find(x => x.id === id); v.a = a; v.b = $('#eb').value.trim(); save(); closeModal(); render();
+}
+function delVerse(id) {
+  if (!confirm('حذف هذا البيت؟')) return;
+  const p = poem(); p.verses = p.verses.filter(x => x.id !== id); save(); closeModal(); render();
+}
+function editWord(id) {
+  const w = list().words.find(x => x.id === id);
+  modal(`<h2 class="v" style="margin-top:0">تعديل الكلمة</h2><label>الكلمة</label><input type="text" id="ew" dir="ltr" value="${esc(w.en)}">
+  <label>المعنى</label><input type="text" id="ea" value="${esc(w.ar)}"><label>مثال</label><input type="text" id="ex" dir="ltr" value="${esc(w.ex)}">
+  ${okBtns(`saveEditWord('${id}')`)}`);
+}
+function saveEditWord(id) {
+  const en = $('#ew').value.trim(), ar = $('#ea').value.trim(); if (!en || !ar) return;
+  const w = list().words.find(x => x.id === id); Object.assign(w, { en, ar, ex: $('#ex').value.trim() }); save(); closeModal(); render();
+}
+function parseWords(t) {
+  const out = [];
+  for (const raw of t.split(/\r?\n/)) {
+    let line = raw.replace(/^\s*[0-9\u0660-\u0669]+\s*[.)\-]\s*/, '').trim(); if (!line) continue;
+    let ex = ''; const bar = line.indexOf('|');
+    if (bar > -1) { ex = line.slice(bar + 1).trim(); line = line.slice(0, bar).trim(); }
+    let i = -1, len = 0;
+    for (const re of [/\s+[-–—]+\s+/, /\s*[:=\t]\s*/, /[–—]/, /-/]) { const m = line.match(re); if (m) { i = m.index; len = m[0].length; break; } }
+    if (i < 1) continue;
+    let en = line.slice(0, i).trim(), ar = line.slice(i + len).trim(); if (!en || !ar) continue;
+    if (/[\u0600-\u06FF]/.test(en) && !/[\u0600-\u06FF]/.test(ar)) [en, ar] = [ar, en];
+    out.push({ id: uid(), en, ar, ex, lv: null });
+  }
+  return out;
+}
+function bulkWords() {
+  modal(`<h2 class="v" style="margin-top:0">لصق كلمات كثيرة</h2><label>كل سطر: كلمة - معنى (ويمكن إضافة مثال بعد |)</label>
+  <textarea id="bw" dir="auto" style="min-height:180px" placeholder="ambiguous - غامض&#10;resilient - مرن | She is resilient."></textarea>${okBtns('saveBulk()', 'إضافة')}`);
+}
+function saveBulk() {
+  const ws = parseWords($('#bw').value); if (!ws.length) return alert('لم أجد كلمات. اكتب كل سطر هكذا: كلمة - معنى');
+  list().words.push(...ws); save(); closeModal(); render();
+}
 
 /* ============ النسخ الاحتياطي ============ */
 function exportData() {
