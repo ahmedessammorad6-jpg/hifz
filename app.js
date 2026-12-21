@@ -97,6 +97,7 @@ function render() {
   $('#fab').hidden = view.name !== 'home';
   $('#streak').textContent = '🔥 ' + streakN();
   $('#app').innerHTML = ({ home: Home, poem: PoemV, list: ListV, quiz: QuizV })[view.name]();
+  fit();
 }
 
 function Home() {
@@ -393,6 +394,16 @@ function importData(inp) {
   r.readAsText(f);
 }
 
+/* يصغّر خط الأبيات عند الحاجة ليبقى كل شطر في سطر واحد */
+function fit() {
+  const vs = [...document.querySelectorAll('.v')]; if (!vs.length) return;
+  vs.forEach(el => el.style.fontSize = '');
+  let fs = parseFloat(getComputedStyle(vs[0]).fontSize);
+  const over = () => vs.some(el => [...el.querySelectorAll('.sh,.aj')].some(s => s.scrollWidth > s.clientWidth + 1));
+  while (fs > 12 && over()) { fs -= 1; vs.forEach(el => el.style.fontSize = fs + 'px'); }
+}
+addEventListener('resize', fit);
+if (document.fonts) document.fonts.ready.then(fit);
 history.replaceState({ v: { name: 'home' } }, '');
 render();
 if ('serviceWorker' in navigator) addEventListener('load', () => navigator.serviceWorker.register('./sw.js'));
